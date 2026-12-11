@@ -1,4 +1,4 @@
-import type { AISettings } from '../db';
+import type { AISettings, ZhihuCollection } from '../db';
 import { DEFAULT_CATEGORIZE_PROMPT, DEFAULT_TRIAGE_PROMPT } from './aiPrompts';
 
 /** 所有 API 配置的默认值；Key 默认为空，只从用户设置读入。 */
@@ -102,10 +102,29 @@ export function getActiveSettings(store: ApiProfileStore): AISettings | undefine
   return active?.settings;
 }
 
-/** 入队时复制激活档案；返回独立对象，后续切换或修改档案都不影响已快照内容。 */
-export function snapshotForTask(store: ApiProfileStore): AISettings {
-  const active = getActiveSettings(store) ?? DEFAULT_AI_SETTINGS;
+/** 入队时复制激活档案（或指定 profileId）；返回独立对象，后续切换或修改档案都不影响已快照内容。 */
+export function snapshotForTask(store: ApiProfileStore, profileId?: string): AISettings {
+  const targeted = profileId ? store.profiles.find((p) => p.id === profileId)?.settings : undefined;
+  const active = targeted ?? getActiveSettings(store) ?? DEFAULT_AI_SETTINGS;
   return { ...active };
+}
+
+/** 结合收藏夹专属配置档案、判断标准、思考与联网开关，合成有效 AI Settings。 */
+export function resolveCollectionEffectiveSettings(
+  store: ApiProfileStore,
+  col?: Pick<ZhihuCollection, 'profileId' | 'criteria' | 'enableThinking' | 'enableWebSearch'>
+): AISettings {
+  const base = snapshotForTask(store, col?.profileId);
+  if (col?.criteria?.trim()) {
+    base.customTriagePrompt = col.criteria.trim();
+  }
+  if (typeof col?.enableThinking === 'boolean') {
+    base.enableThinking = col.enableThinking;
+  }
+  if (typeof col?.enableWebSearch === 'boolean') {
+    base.enableWebSearch = col.enableWebSearch;
+  }
+  return base;
 }
 
 let pinnedSettings: AISettings | undefined;

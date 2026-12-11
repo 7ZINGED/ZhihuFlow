@@ -293,7 +293,10 @@ export class QueueEngine {
           this.commitStep(mode, tasks, chunkInfo, taxonomy);
 
           if (this.paused) break;
-          if (chunkIdx < chunks.length - 1) await this.deps.sleep(CHUNK_DELAY_MS);
+          if (chunkIdx < chunks.length - 1) {
+            const delayMs = Math.max(CHUNK_DELAY_MS, Math.round((chunkSettings.requestIntervalSec || 0) * 1000));
+            await this.deps.sleep(delayMs);
+          }
         }
       } else {
         for (let i = 0; i < tasks.length; i++) {
@@ -347,7 +350,10 @@ export class QueueEngine {
           this.commitStep(mode, tasks, chunkInfo, taxonomy);
 
           if (this.paused) break;
-          if (i < tasks.length - 1) await this.deps.sleep(CHUNK_DELAY_MS);
+          if (i < tasks.length - 1) {
+            const delayMs = Math.max(CHUNK_DELAY_MS, Math.round((taskSettings.requestIntervalSec || 0) * 1000));
+            await this.deps.sleep(delayMs);
+          }
         }
       }
     } finally {

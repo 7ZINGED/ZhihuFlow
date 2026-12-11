@@ -101,6 +101,18 @@ export async function scrapeCollectionsFromActiveTab(): Promise<ZhihuCollection[
   return [];
 }
 
+export async function fetchCurrentUserToken(): Promise<string> {
+  const headers = await getZhihuHeaders();
+  const meRes = await fetch('https://www.zhihu.com/api/v4/me', { headers });
+  if (!meRes.ok) {
+    throw new Error('未登录知乎或无法读取当前用户信息');
+  }
+  const meData = await meRes.json();
+  const token = meData.url_token || meData.id;
+  if (!token) throw new Error('未能解析当前知乎用户标识');
+  return String(token);
+}
+
 /**
  * 获取当前登录用户的收藏夹列表 (双模驱动：官方API全量分页优先，DOM 页面提取回退)
  */
@@ -108,36 +120,33 @@ export async function fetchUserCollectionsList(): Promise<ZhihuCollection[]> {
   // 1. 优先使用官方 API 全量分页获取（最完整、包含准确条目数）
   try {
     const headers = await getZhihuHeaders();
-    const meRes = await fetch('https://www.zhihu.com/api/v4/me', { headers });
-    if (meRes.ok) {
-      const meData = await meRes.json();
-      const urlToken = meData.url_token || meData.id;
+    const urlToken = await fetchCurrentUserToken();
 
-      const collections: ZhihuCollection[] = [];
-      let nextUrl: string | null = `https://www.zhihu.com/api/v4/members/${urlToken}/collections?offset=0&limit=20`;
+    const collections: ZhihuCollection[] = [];
+    let nextUrl: string | null = `https://www.zhihu.com/api/v4/members/${urlToken}/collections?offset=0&limit=20`;
 
-      while (nextUrl) {
-        const res: Response = await fetch(nextUrl, { headers });
-        if (!res.ok) break;
-        const data: any = await res.json();
-        if (Array.isArray(data.data)) {
-          for (const item of data.data) {
-            const count = item.item_count ?? item.items_count ?? item.itemCount ?? item.total_count ?? 0;
-            collections.push({
-              id: String(item.id),
-              title: item.title,
-              itemCount: count,
-              description: item.description || '',
-              updatedTime: item.updated_time ? item.updated_time * 1000 : Date.now(),
-            });
-          }
+    while (nextUrl) {
+      const res: Response = await fetch(nextUrl, { headers });
+      if (!res.ok) break;
+      const data: any = await res.json();
+      if (Array.isArray(data.data)) {
+        for (const item of data.data) {
+          const count = item.item_count ?? item.items_count ?? item.itemCount ?? item.total_count ?? 0;
+          collections.push({
+            id: String(item.id),
+            title: item.title,
+            itemCount: count,
+            description: item.description || '',
+            isPrivate: item.is_public === false,
+            updatedTime: item.updated_time ? item.updated_time * 1000 : Date.now(),
+          });
         }
-        nextUrl = data.paging?.is_end ? null : data.paging?.next;
       }
+      nextUrl = data.paging?.is_end ? null : data.paging?.next;
+    }
 
-      if (collections.length > 0) {
-        return collections;
-      }
+    if (collections.length > 0) {
+      return collections;
     }
   } catch (apiErr) {
     console.warn('[ZhihuFlow] API 获取收藏夹列表异常，尝试从标签页提取回退...', apiErr);
@@ -272,6 +281,10 @@ function formatRawContent(raw: any, collectionId: string, collectionTitle: strin
 
   const authorName = content.author?.name || '匿名用户';
   const authorAvatar = content.author?.avatar_url || '';
+  const authorToken =
+    typeof content.author?.url_token === 'string' && content.author.url_token.trim()
+      ? content.author.url_token.trim()
+      : undefined;
   
   let url = content.url || '';
   if (!url) {
@@ -300,6 +313,7 @@ function formatRawContent(raw: any, collectionId: string, collectionTitle: strin
     title,
     authorName,
     authorAvatar,
+    authorToken,
     url,
     createdTime: content.created_time ? content.created_time * 1000 : raw.created_time * 1000,
     updatedTime: content.updated_time ? content.updated_time * 1000 : Date.now(),
@@ -400,6 +414,76 @@ export async function updateCollectionDescription(
   if (!res.ok) {
     const err = await res.text();
     throw new Error(`更新收藏夹简介失败: ${err}`);
+  }
+}
+
+export async function createCollection(
+  title: string,
+  description: string = '',
+  isPrivate: boolean = false
+): Promise<ZhihuCollection> {
+  const cleanTitle = title.trim();
+  if (!cleanTitle) throw new Error('收藏夹名称不能为空');
+  const headers = await getZhihuHeaders();
+  const res = await fetch('https://www.zhihu.com/api/v4/collections', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      title: cleanTitle,
+      description: description.trim(),
+      is_public: !isPrivate,
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`创建收藏夹失败: ${err}`);
+  }
+  const json = await res.json();
+  const id = json?.id ?? json?.data?.id;
+  if (!id) throw new Error('知乎未返回新收藏夹 ID');
+  return {
+    id: String(id),
+    title: json?.title ?? json?.data?.title ?? cleanTitle,
+    description: json?.description ?? json?.data?.description ?? description.trim(),
+    itemCount: 0,
+    isPrivate,
+    updatedTime: Date.now(),
+    includedInTriage: true,
+  };
+}
+
+export async function renameCollection(
+  collectionId: string,
+  title: string,
+  description?: string,
+  isPrivate?: boolean
+): Promise<void> {
+  const cleanTitle = title.trim();
+  if (!cleanTitle) throw new Error('收藏夹名称不能为空');
+  const headers = await getZhihuHeaders();
+  const body: Record<string, unknown> = { title: cleanTitle };
+  if (description !== undefined) body.description = description;
+  if (isPrivate !== undefined) body.is_public = !isPrivate;
+  const res = await fetch(`https://www.zhihu.com/api/v4/collections/${collectionId}`, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`修改收藏夹失败: ${err}`);
+  }
+}
+
+export async function deleteCollection(collectionId: string): Promise<void> {
+  const headers = await getZhihuHeaders();
+  const res = await fetch(`https://www.zhihu.com/api/v4/collections/${collectionId}`, {
+    method: 'DELETE',
+    headers,
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`删除收藏夹失败: ${err}`);
   }
 }
 

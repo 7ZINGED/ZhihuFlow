@@ -75,13 +75,37 @@ describe('mergeArticle', () => {
   });
 
   it('保留本地用户标记，且 false 不被当成空值覆盖', () => {
-    const existing = article({ inTrash: true, trashedAt: 42, selected: false, markedForDelete: false, isTruncated: false });
-    const incoming = article({ inTrash: false, selected: true, markedForDelete: true, isTruncated: true });
+    const existing = article({
+      inTrash: true,
+      trashedAt: 42,
+      userNote: '实操很强',
+      userNoteUpdatedAt: 100,
+      userKept: false,
+      readProgress: 0,
+      readCompleted: false,
+      selected: false,
+      markedForDelete: false,
+      isTruncated: false,
+    });
+    const incoming = article({
+      inTrash: false,
+      userKept: true,
+      readProgress: 80,
+      readCompleted: true,
+      selected: true,
+      markedForDelete: true,
+      isTruncated: true,
+    });
 
     const merged = mergeArticle(existing, incoming);
 
     expect(merged.inTrash).toBe(true);
     expect(merged.trashedAt).toBe(42);
+    expect(merged.userNote).toBe('实操很强');
+    expect(merged.userNoteUpdatedAt).toBe(100);
+    expect(merged.userKept).toBe(false);
+    expect(merged.readProgress).toBe(0);
+    expect(merged.readCompleted).toBe(false);
     expect(merged.selected).toBe(false);
     expect(merged.markedForDelete).toBe(false);
     expect(merged.isTruncated).toBe(false);

@@ -56,16 +56,28 @@ const handleSyncCollections = async () => {
             collectionTitle: '（已解散收藏夹）',
             inTrash: true,
             trashedAt: Date.now(),
+            trashReason: 'deleted_collection',
           });
         }
       }
     }
 
-    // 2. 将远端最新的有效收藏夹列表写入本地
+    // 2. 将远端最新的有效收藏夹列表合并写入本地（保留用户配置的 includedInTriage / criteria / profileId / 能力开关）
+    const localColMap = new Map(localCols.map((c) => [c.id, c]));
     for (const col of list) {
       const localCount = await db.articles.where('collectionId').equals(col.id).count();
       if (localCount > 0 && (!col.itemCount || col.itemCount === 0)) {
         col.itemCount = localCount;
+      }
+      const prev = localColMap.get(col.id);
+      if (prev) {
+        col.includedInTriage = prev.includedInTriage;
+        col.criteria = prev.criteria;
+        col.profileId = prev.profileId;
+        col.enableThinking = prev.enableThinking;
+        col.enableWebSearch = prev.enableWebSearch;
+      } else {
+        col.includedInTriage = true;
       }
     }
     await db.collections.bulkPut(list);
@@ -107,7 +119,10 @@ const handleFetchArticles = async (collectionId: string) => {
       if (vanishedIds.length > 0) {
         const trashedAt = Date.now();
         await db.articles.bulkUpdate(
-          vanishedIds.map((key) => ({ key, changes: { inTrash: true, trashedAt } }))
+          vanishedIds.map((key) => ({
+            key,
+            changes: { inTrash: true, trashedAt, trashReason: 'vanished' as const },
+          }))
         );
         trashed = vanishedIds.length;
       }

@@ -11,6 +11,7 @@
 | [0005](./0005-ai-output-belongs-to-content.md) | AI 产物属于内容：批次按 contentId 折叠，写回只补空不覆盖 | 已接受 |
 | [0006](./0006-vanished-membership-goes-to-trash.md) | 成员关系消失时移入回收站（不标失效、不物理删），且仅在抓取完整时做差集 | 已接受 |
 | [0007](./0007-api-profiles-and-key-isolation.md) | 多份 API 配置档案并存，Key 不进入可提交文件 | 已接受 |
+| [0008](./0008-reading-records-tags-and-permissions.md) | 摘读记录、结构化标签与按需域名权限架构 | 已接受 |
 
 ## 写新 ADR 的时机
 

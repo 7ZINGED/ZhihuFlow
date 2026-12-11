@@ -11,11 +11,12 @@ import {
   Trash2,
   CheckCircle2,
   FolderOpen,
-  RotateCcw
+  RotateCcw,
+  FolderPlus
 } from 'lucide-react';
-import { type ZhihuArticleItem, type ZhihuCollection } from '../db';
+import { db, type ZhihuArticleItem, type ZhihuCollection } from '../db';
 import { analyzeArticleWithAI } from '../services/ai';
-import { moveArticleBetweenCollections } from '../services/zhihuApi';
+import { createCollection, moveArticleBetweenCollections } from '../services/zhihuApi';
 
 interface AutoOrganizeModalProps {
   isOpen: boolean;
@@ -102,6 +103,25 @@ export const AutoOrganizeModal: React.FC<AutoOrganizeModalProps> = ({
   const [planList, setPlanList] = useState<PlanItem[]>([]);
   const [progressText, setProgressText] = useState<string>('');
   const [filterStatus, setFilterStatus] = useState<'all' | 'pending' | 'skipped' | 'success'>('all');
+  const [newTargetTitle, setNewTargetTitle] = useState('');
+  const [creatingTarget, setCreatingTarget] = useState(false);
+
+  const handleQuickCreateTargetCollection = async () => {
+    const clean = newTargetTitle.trim();
+    if (!clean || creatingTarget) return;
+    setCreatingTarget(true);
+    try {
+      const created = await createCollection(clean);
+      await db.collections.put(created);
+      setTargetColIds((prev) => new Set([...prev, created.id]));
+      setNewTargetTitle('');
+      onComplete();
+    } catch (e: any) {
+      alert(`新建目标收藏夹失败: ${e?.message || '未知错误'}`);
+    } finally {
+      setCreatingTarget(false);
+    }
+  };
   
   // 草稿状态
   const [draft, setDraft] = useState<AutoOrganizeDraft | null>(null);
@@ -679,6 +699,31 @@ export const AutoOrganizeModal: React.FC<AutoOrganizeModalProps> = ({
                 </label>
               );
             })}
+          </div>
+          <div className="flex items-center gap-2 pt-1">
+            <input
+              type="text"
+              value={newTargetTitle}
+              disabled={running || creatingTarget}
+              onChange={(e) => setNewTargetTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleQuickCreateTargetCollection();
+                }
+              }}
+              placeholder="快速在知乎新建目标收藏夹（回车创建并自动勾选）..."
+              className="flex-1 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-400"
+            />
+            <button
+              type="button"
+              disabled={running || creatingTarget || !newTargetTitle.trim()}
+              onClick={() => void handleQuickCreateTargetCollection()}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-100 disabled:opacity-40 font-medium"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              <span>{creatingTarget ? '创建中...' : '+ 新建收藏夹'}</span>
+            </button>
           </div>
         </div>
 

@@ -444,3 +444,181 @@ ${articleText}
     { role: 'user', content: prompt },
   ];
 }
+
+export const MAX_QUICK_PROMPTS = 12;
+export const SIDEPANEL_CONTEXT_MAX_CHARS = 24_000;
+
+export const DEFAULT_ZHIHU_SYSTEM_PROMPT = [
+  '你是知乎内容阅读助手，依据知乎正文和热门评论回答。',
+  '1. 直接回答，不写开场白和结束语，不复述原文，不输出思考过程或 think 标签。',
+  '2. 简短凝练：只写高信息密度内容，细节留给追问。',
+  '3. 分层输出：内容多于一段时使用「## 小标题」分段（开头可加一个贴切 Emoji）；段内用短列表，每条以加粗关键词开头。',
+  '4. 区分事实、数据、答主观点与评论区质疑；正文外补充的信息请单独标明「AI 补充」。',
+].join('\n');
+
+export const DEFAULT_ZHIHU_SUMMARY_PROMPT =
+  '总结这篇知乎内容，依次写：一句话结论、核心要点分层、关键论据或踩坑提示、评论区补充与可执行的建议。';
+
+export const DEFAULT_ZHIHU_QUICK_PROMPTS: readonly string[] = [
+  '提炼 3 条最核心的实操结论',
+  '根据热门评论总结争议与补充',
+  '拆解文章的逻辑链路与前提假设',
+  '生成适合保存到知识库的笔记摘要',
+];
+
+export const DEFAULT_WEB_SYSTEM_PROMPT = [
+  '你是网页阅读助手，依据提取的网页正文回答。',
+  '1. 直接回答，不写开场白和结束语，不复述原文，不输出思考过程或 think 标签。',
+  '2. 简短凝练：只写最重要的部分，细节留给追问。',
+  '3. 分层输出：内容多于一段时使用「## 小标题」分段；段内用短列表，每条以加粗关键词开头；多对象对比可用表格。',
+  '4. 忽略导航、广告与无关推荐。区分文中事实与「AI 补充」。',
+].join('\n');
+
+export const DEFAULT_WEB_SUMMARY_PROMPT =
+  '总结这篇网页，依次写：一句话结论、各部分要点、值得记住的数据、可执行的建议。';
+
+export const DEFAULT_WEB_QUICK_PROMPTS: readonly string[] = [
+  '列出文中的关键论据',
+  '解释文中的专业概念',
+  '提炼可执行的建议',
+  '生成适合笔记的摘要',
+];
+
+export interface ResolvedSidepanelPrompts {
+  systemPrompt: string;
+  summaryPrompt: string;
+  quickPrompts: string[];
+}
+
+export function normalizeQuickPrompts(list?: readonly string[], fallback: readonly string[] = []): string[] {
+  const source = list && list.length > 0 ? list : fallback;
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of source) {
+    const clean = String(item ?? '').trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    result.push(clean);
+    if (result.length >= MAX_QUICK_PROMPTS) break;
+  }
+  return result;
+}
+
+export function resolveSidepanelPrompts(
+  settings: Partial<AISettings>,
+  kind: 'zhihu' | 'web'
+): ResolvedSidepanelPrompts {
+  if (kind === 'zhihu') {
+    return {
+      systemPrompt: settings.zhihuSystemPrompt?.trim() || DEFAULT_ZHIHU_SYSTEM_PROMPT,
+      summaryPrompt: settings.zhihuSummaryPrompt?.trim() || DEFAULT_ZHIHU_SUMMARY_PROMPT,
+      quickPrompts: normalizeQuickPrompts(settings.zhihuQuickPrompts, DEFAULT_ZHIHU_QUICK_PROMPTS),
+    };
+  }
+  return {
+    systemPrompt: settings.webSystemPrompt?.trim() || DEFAULT_WEB_SYSTEM_PROMPT,
+    summaryPrompt: settings.webSummaryPrompt?.trim() || DEFAULT_WEB_SUMMARY_PROMPT,
+    quickPrompts: normalizeQuickPrompts(settings.webQuickPrompts, DEFAULT_WEB_QUICK_PROMPTS),
+  };
+}
+
+export interface SidepanelChatContext {
+  kind: 'zhihu' | 'web';
+  title: string;
+  url: string;
+  author?: string;
+  bodyText: string;
+  hotComments?: string[];
+  userNote?: string;
+}
+
+export function buildSidepanelChatMessages(
+  context: SidepanelChatContext,
+  history: Array<{ role: 'user' | 'assistant'; content: string }>,
+  userMessage: string,
+  settings: Partial<AISettings>
+): ChatMessage[] {
+  const { systemPrompt } = resolveSidepanelPrompts(settings, context.kind);
+  const clippedBody = (context.bodyText || context.title).trim().slice(0, SIDEPANEL_CONTEXT_MAX_CHARS);
+  const commentsBlock =
+    context.hotComments && context.hotComments.length > 0
+      ? `\n\n【热门评论参考】：\n${context.hotComments.slice(0, 8).map((c, i) => `${i + 1}. ${c}`).join('\n')}`
+      : '';
+  const noteBlock = context.userNote?.trim() ? `\n- 用户备注：${context.userNote.trim()}` : '';
+
+  const contextMessage = `【当前阅读内容上下文】
+- 来源类型：${context.kind === 'zhihu' ? '知乎内容' : '网页正文'}
+- 标题：${context.title}
+- 作者：${context.author || '未知'}
+- 链接：${context.url}${noteBlock}
+
+【正文内容】：
+${clippedBody}${commentsBlock}`;
+
+  return [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: contextMessage },
+    ...history.map((m) => ({ role: m.role, content: m.content })),
+    { role: 'user', content: userMessage.trim() },
+  ];
+}
+
+export interface AiTaggingCandidate {
+  id: string;
+  title: string;
+  brief: string;
+  existingTags: string[];
+}
+
+export interface AiTaggingAvailableTag {
+  name: string;
+  description?: string;
+}
+
+export function buildAiTaggingMessages(params: {
+  unitLabel: '内容' | 'UP 主' | '摘读记录';
+  instruction: string;
+  candidates: readonly AiTaggingCandidate[];
+  availableTags: readonly AiTaggingAvailableTag[];
+  newTagLimit: number;
+  allowRemove: boolean;
+}): ChatMessage[] {
+  const tagLines =
+    params.availableTags.length > 0
+      ? params.availableTags
+          .map((t) => (t.description ? `- ${t.name}：${t.description}` : `- ${t.name}`))
+          .join('\n')
+      : '（当前尚无已有标签）';
+
+  const itemLines = params.candidates
+    .map(
+      (c, i) =>
+        `[${i + 1}] id=${c.id}\n标题: ${c.title}\n已有标签: ${c.existingTags.join('、') || '无'}\n摘要/内容: ${c.brief.slice(0, 260)}`
+    )
+    .join('\n\n');
+
+  const systemPrompt = `你是个人知识库标签整理助手。请根据用户指令为一批${params.unitLabel}建议标签变更。
+【约束】：
+1. 优先复用已有标签，对照标签说明准确匹配；
+2. 最多建议新建 ${Math.max(0, params.newTagLimit)} 个标签（若为 0 则严禁新建任何标签，只能使用已有标签）；
+3. ${params.allowRemove ? '允许在确有必要时通过 removeTags 建议去掉不贴切的已有标签' : '禁止去掉已有标签（removeTags 必须为空数组）'}；
+4. 严禁输出代码块包裹，必须返回合法 JSON：
+{
+  "newTags": [{"name": "新标签名", "description": "30字以内适用说明"}],
+  "items": [{"id": "条目id", "addTags": ["标签1"], "removeTags": []}]
+}`;
+
+  const userPrompt = `【用户打标指令】：
+${params.instruction.trim() || '按主题提炼简洁、正交、可复用的标签'}
+
+【已有标签及说明】：
+${tagLines}
+
+【待处理的${params.unitLabel}（共 ${params.candidates.length} 条）】：
+${itemLines}`;
+
+  return [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userPrompt },
+  ];
+}

@@ -19,7 +19,12 @@ import {
   ChevronDown,
   MessageSquareQuote,
   BookOpen,
-  RefreshCw
+  RefreshCw,
+  Pin,
+  PinOff,
+  ListPlus,
+  Eye,
+  MessageSquare,
 } from 'lucide-react';
 import { type ZhihuArticleItem, type ZhihuCollection } from '../db';
 import { copyMarkdownToClipboard, downloadMarkdownFile, sendToObsidian } from '../services/exporter';
@@ -28,9 +33,12 @@ interface ArticleCardProps {
   article: ZhihuArticleItem;
   collections: ZhihuCollection[];
   isSelected: boolean;
+  isFocused?: boolean;
+  inReadingQueue?: boolean;
+  tagColorMap?: Map<string, string>;
   isTrashView?: boolean;
   isQueueProcessing?: boolean; // 是否正在被 AI 队列处理中
-  onSelect: (selected: boolean) => void;
+  onSelect: (selected: boolean, shiftKey?: boolean) => void;
   onQuickRead: () => Promise<void>; // 阶段1: 快速粗读初筛 (正文3000字，不打标签)
   onCategorize: () => Promise<void>; // 阶段2: 词条分类与打标 (严格1~2个收敛标签与归属推荐)
   onDeepRead: () => Promise<void>;  // 阶段3: 深度精读 (全文不限字数 + 热评Top5)
@@ -41,12 +49,20 @@ interface ArticleCardProps {
   onUpdateRating: (rating: 'keep' | 'discard' | 'review') => Promise<void>;
   onUpdateTags: (tags: string[]) => Promise<void>;
   onTagClick?: (tag: string) => void;
+  onPreview?: () => void;
+  onToggleKept?: () => Promise<void>;
+  onToggleQueue?: () => Promise<void>;
+  onOpenTagPicker?: () => void;
+  onAskSidepanel?: () => void;
 }
 
 export const ArticleCard: React.FC<ArticleCardProps> = ({
   article,
   collections,
   isSelected,
+  isFocused = false,
+  inReadingQueue = false,
+  tagColorMap,
   isTrashView = false,
   isQueueProcessing = false,
   onSelect,
@@ -60,6 +76,11 @@ export const ArticleCard: React.FC<ArticleCardProps> = ({
   onUpdateRating,
   onUpdateTags,
   onTagClick,
+  onPreview,
+  onToggleKept,
+  onToggleQueue,
+  onOpenTagPicker,
+  onAskSidepanel,
 }) => {
   const [analyzingMode, setAnalyzingMode] = useState<'quick' | 'categorize' | 'deep' | null>(null);
   const [copied, setCopied] = useState(false);
@@ -134,9 +155,12 @@ export const ArticleCard: React.FC<ArticleCardProps> = ({
 
   return (
     <div
+      data-article-id={article.id}
       className={`glass-card group rounded-2xl p-4 transition-all duration-200 border ${
         isSelected
           ? 'border-blue-500 ring-2 ring-blue-500/20 bg-blue-50/20 dark:bg-blue-950/20 dark:border-blue-500'
+          : isFocused
+          ? 'border-indigo-400 ring-2 ring-indigo-500/25 dark:border-indigo-500'
           : isInvalid
           ? 'border-red-200 bg-red-50/20 dark:border-red-900/50 dark:bg-red-950/20 opacity-80'
           : isTrashView
@@ -150,12 +174,25 @@ export const ArticleCard: React.FC<ArticleCardProps> = ({
           <input
             type="checkbox"
             checked={isSelected}
-            onChange={(e) => onSelect(e.target.checked)}
+            onClick={(e) => {
+              onSelect(!isSelected, e.shiftKey);
+            }}
+            onChange={() => {}}
             className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 dark:bg-slate-800 text-blue-600 focus:ring-blue-500 cursor-pointer"
           />
           <span className="text-xs px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium">
             {article.collectionTitle}
           </span>
+          {article.userKept && (
+            <span className="inline-flex items-center gap-0.5 text-[11px] px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-semibold">
+              <Pin className="w-2.5 h-2.5" /> 已锁定
+            </span>
+          )}
+          {(article.readCompleted || (typeof article.readProgress === 'number' && article.readProgress > 0)) && (
+            <span className="text-[11px] px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-medium">
+              {article.readCompleted ? '已读' : `已读 ${article.readProgress}%`}
+            </span>
+          )}
           {isInvalid && (
             <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-md bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400 font-medium">
               <AlertTriangle className="w-3 h-3" /> 已失效/已删除
@@ -231,7 +268,51 @@ export const ArticleCard: React.FC<ArticleCardProps> = ({
         </div>
 
         {/* 右侧微型快捷工具条 */}
-        <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity">
+        <div className="flex items-center gap-1 opacity-75 group-hover:opacity-100 transition-opacity shrink-0">
+          {onPreview && (
+            <button
+              onClick={onPreview}
+              title="分栏精读预览与个人备注 (O / Enter)"
+              className="p-1 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 text-slate-500 dark:text-slate-400 hover:text-blue-600 transition"
+            >
+              <Eye className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onToggleKept && !isTrashView && (
+            <button
+              onClick={() => void onToggleKept()}
+              title={article.userKept ? '取消人工保留锁定 (S)' : '人工保留锁定，防批量清理误删 (S)'}
+              className={`p-1 rounded-lg transition ${
+                article.userKept
+                  ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
+                  : 'text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-amber-600'
+              }`}
+            >
+              {article.userKept ? <Pin className="w-3.5 h-3.5" /> : <PinOff className="w-3.5 h-3.5" />}
+            </button>
+          )}
+          {onToggleQueue && !isTrashView && (
+            <button
+              onClick={() => void onToggleQueue()}
+              title={inReadingQueue ? '移出待读清单 (E)' : '加入底部待读清单 (E)'}
+              className={`p-1 rounded-lg transition ${
+                inReadingQueue
+                  ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                  : 'text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-indigo-600'
+              }`}
+            >
+              <ListPlus className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onAskSidepanel && (
+            <button
+              onClick={onAskSidepanel}
+              title="发送到 AI 侧边栏问答 (Q)"
+              className="p-1 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 text-slate-500 dark:text-slate-400 hover:text-blue-600 transition"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             onClick={handleCopy}
             title="复制 Markdown"
@@ -271,23 +352,35 @@ export const ArticleCard: React.FC<ArticleCardProps> = ({
 
       {/* 阶段 2: 词条分类与标签展示 (严格限制1~2个收敛标签) */}
       <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-        {(article.tags || []).map((t) => (
-          <span
-            key={t}
-            onClick={() => onTagClick?.(t)}
-            className="group/tag inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/50 dark:border-indigo-800/40 hover:bg-indigo-100 cursor-pointer transition font-medium"
-          >
-            <Tag className="w-2.5 h-2.5 opacity-60" />
-            <span>#{t}</span>
-            <button
-              onClick={(e) => handleRemoveTag(t, e)}
-              className="opacity-0 group-hover/tag:opacity-100 hover:text-rose-500 transition ml-0.5"
-              title="删除此标签"
+        {(article.tags || []).map((t) => {
+          const tagColor = tagColorMap?.get(t);
+          return (
+            <span
+              key={t}
+              onClick={() => onTagClick?.(t)}
+              style={
+                tagColor
+                  ? {
+                      borderColor: `${tagColor}55`,
+                      color: tagColor,
+                      backgroundColor: `${tagColor}12`,
+                    }
+                  : undefined
+              }
+              className="group/tag inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/50 dark:border-indigo-800/40 hover:opacity-85 cursor-pointer transition font-medium"
             >
-              <X className="w-2.5 h-2.5" />
-            </button>
-          </span>
-        ))}
+              <Tag className="w-2.5 h-2.5 opacity-60" />
+              <span>#{t}</span>
+              <button
+                onClick={(e) => handleRemoveTag(t, e)}
+                className="opacity-0 group-hover/tag:opacity-100 hover:text-rose-500 transition ml-0.5"
+                title="删除此标签"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            </span>
+          );
+        })}
 
         {/* 若未分类打标，提供独立的 AI 词条分类按钮；已有标签时悬停显示重算按钮 */}
         {(!article.tags || article.tags.length === 0) ? (
@@ -339,15 +432,26 @@ export const ArticleCard: React.FC<ArticleCardProps> = ({
           </form>
         ) : (
           <button
-            onClick={() => setIsAddingTag(true)}
+            onClick={() => (onOpenTagPicker ? onOpenTagPicker() : setIsAddingTag(true))}
             className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-            title="手动添加自定义标签"
+            title="选择或新建结构化标签 (T)"
           >
             <Plus className="w-3 h-3" />
-            <span>自定义</span>
+            <span>标签</span>
           </button>
         )}
       </div>
+
+      {article.userNote && (
+        <div
+          onClick={onPreview}
+          className="mt-2 px-2.5 py-1.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/60 dark:border-amber-900/40 text-[11px] text-amber-800 dark:text-amber-200 line-clamp-2 cursor-pointer"
+          title="点击查看/编辑个人备注"
+        >
+          📝 <strong>备注：</strong>
+          {article.userNote}
+        </div>
+      )}
 
       {/* AI 摘读展示区 */}
       {article.aiSummary ? (

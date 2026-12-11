@@ -8,6 +8,18 @@ export interface ZhihuCollection {
   itemCount?: number;
   description?: string;
   updatedTime?: number;
+  /** 是否勾选参与分拣同步（未定义时视为 true，兼容存量数据） */
+  includedInTriage?: boolean;
+  /** 是否为私密收藏夹 */
+  isPrivate?: boolean;
+  /** 收藏夹专属「判断标准」Prompt，优先于全局默认分拣提示词 */
+  criteria?: string;
+  /** 收藏夹专属 AI 配置档案 ID；未设置时使用当前激活档案 */
+  profileId?: string;
+  /** 收藏夹专属「开启思考」开关 */
+  enableThinking?: boolean;
+  /** 收藏夹专属「联网核实」开关 */
+  enableWebSearch?: boolean;
 }
 
 export interface ZhihuArticleItem {
@@ -19,6 +31,7 @@ export interface ZhihuArticleItem {
   title: string;
   authorName?: string;
   authorAvatar?: string;
+  authorToken?: string;
   url: string;
   createdTime?: number;
   updatedTime?: number;
@@ -53,6 +66,15 @@ export interface ZhihuArticleItem {
   // 已移出分拣范围 / 回收站状态
   inTrash?: boolean;
   trashedAt?: number;
+  trashReason?: 'manual' | 'vanished' | 'unselected_collection' | 'deleted_collection';
+
+  // 个人备注、人工保留锁定与阅读进度
+  userNote?: string;
+  userNoteUpdatedAt?: number;
+  userKept?: boolean;
+  keptAt?: number;
+  readProgress?: number; // 0 ~ 100
+  readCompleted?: boolean;
 
   // 用户操作状态
   selected?: boolean;
@@ -74,11 +96,126 @@ export interface AISettings {
   batchLimitDeep?: number;          // 全文精读单批上限 (默认 10)
   maxGlobalTags?: number;           // 批次全局总标签数上限 (默认 8)
   adaptiveGlobalTags?: boolean;     // 自适应总标签数模式 (默认 true)
+  // 侧边栏与网页摘读提示词配置
+  zhihuSystemPrompt?: string;
+  zhihuSummaryPrompt?: string;
+  zhihuQuickPrompts?: string[];
+  webSystemPrompt?: string;
+  webSummaryPrompt?: string;
+  webQuickPrompts?: string[];
+  // 平台能力与限流治理
+  enableThinking?: boolean;
+  enableWebSearch?: boolean;
+  requestIntervalSec?: number;
+  maxTokensQuick?: number;
+  maxTokensCategorize?: number;
+  maxTokensDeep?: number;
+}
+
+export interface TagDefinition {
+  id: string;
+  /** 作用域：collection:<id> | 'history' | 'follows' | 'global' */
+  scope: string;
+  name: string;
+  color: string;
+  /** 写给 AI 看的标签适用规则（≤80 字） */
+  description?: string;
+  updatedAt: number;
+}
+
+export interface ChatTurn {
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: number;
+  error?: string;
+}
+
+export interface ReadingRecord {
+  id: string; // `zhihu:${contentId}` 或 `web:${normalizedUrl}`
+  kind: 'zhihu' | 'web';
+  url: string;
+  title: string;
+  author?: string;
+  site?: string;
+  contentId?: string;
+  contentType?: string;
+  excerpt?: string;
+  pageMarkdown?: string;
+  starred?: boolean;
+  tags: string[];
+  userNote?: string;
+  aiSummary?: string;
+  aiTriageRating?: 'keep' | 'discard' | 'review';
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ReadingConversation {
+  id: string;
+  recordId: string;
+  title: string;
+  url: string;
+  messages: ChatTurn[];
+  profileId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type FolloweeActivityStatus =
+  | 'active'
+  | 'slow'
+  | 'dormant'
+  | 'no_posts'
+  | 'deactivated'
+  | 'unchecked';
+
+export interface ZhihuFollowee {
+  id: string; // urlToken
+  urlToken: string;
+  name: string;
+  headline?: string;
+  avatarUrl?: string;
+  followerCount?: number;
+  answerCount?: number;
+  articlesCount?: number;
+  url: string;
+  groupIds: string[];
+  tags: string[];
+  lastPostAt?: number;
+  lastPostTitle?: string;
+  lastPostUrl?: string;
+  activityStatus: FolloweeActivityStatus;
+  postsCleared?: boolean;
+  unfollowed?: boolean;
+  unfollowedAt?: number;
+  updatedAt: number;
+}
+
+export interface FollowGroup {
+  id: string;
+  name: string;
+  isBuiltin?: boolean;
+}
+
+export interface ReadingQueueItem {
+  id: string; // articleId
+  articleId: string;
+  contentId: string;
+  title: string;
+  url: string;
+  collectionTitle: string;
+  addedAt: number;
 }
 
 export class ZhihuDigestDatabase extends Dexie {
   collections!: Table<ZhihuCollection, string>;
   articles!: Table<ZhihuArticleItem, string>;
+  tags!: Table<TagDefinition, string>;
+  readingRecords!: Table<ReadingRecord, string>;
+  conversations!: Table<ReadingConversation, string>;
+  followees!: Table<ZhihuFollowee, string>;
+  followGroups!: Table<FollowGroup, string>;
+  readingQueue!: Table<ReadingQueueItem, string>;
 
   constructor() {
     super('ZhihuDigestDB');
@@ -89,6 +226,16 @@ export class ZhihuDigestDatabase extends Dexie {
     this.version(2).stores({
       collections: 'id, title, updatedTime',
       articles: 'id, contentId, collectionId, contentType, title, aiTriageRating, inTrash, isDeletedOrInvalid, updatedTime',
+    });
+    this.version(3).stores({
+      collections: 'id, title, updatedTime, includedInTriage',
+      articles: 'id, contentId, collectionId, contentType, title, aiTriageRating, inTrash, userKept, isDeletedOrInvalid, updatedTime',
+      tags: 'id, scope, name, updatedAt',
+      readingRecords: 'id, kind, url, contentId, starred, updatedAt',
+      conversations: 'id, recordId, url, updatedAt',
+      followees: 'id, urlToken, activityStatus, unfollowed, updatedAt',
+      followGroups: 'id, name',
+      readingQueue: 'id, contentId, addedAt',
     });
   }
 }
@@ -191,5 +338,20 @@ export async function applyAIResult(
   }
 
   return { updated: 1, filled };
+}
+
+/**
+ * 同步用户标注（备注、人工保留、阅读进度、标签）到同 `contentId` 的全部收藏夹成员行。
+ */
+export async function updateContentSharedFields(
+  contentId: string,
+  patch: Partial<Pick<ZhihuArticleItem, 'userNote' | 'userNoteUpdatedAt' | 'userKept' | 'keptAt' | 'readProgress' | 'readCompleted' | 'tags'>>
+): Promise<number> {
+  const cleanId = contentId.trim();
+  if (!cleanId) return 0;
+  const rows = await db.articles.where('contentId').equals(cleanId).toArray();
+  if (rows.length === 0) return 0;
+  await db.articles.bulkUpdate(rows.map((r) => ({ key: r.id, changes: patch })));
+  return rows.length;
 }
 

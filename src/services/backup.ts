@@ -1,4 +1,14 @@
-import { db, type ZhihuCollection, type ZhihuArticleItem } from '../db';
+import {
+  db,
+  type FollowGroup,
+  type ReadingConversation,
+  type ReadingQueueItem,
+  type ReadingRecord,
+  type TagDefinition,
+  type ZhihuArticleItem,
+  type ZhihuCollection,
+  type ZhihuFollowee,
+} from '../db';
 import {
   getActiveSettings,
   loadProfileStore,
@@ -6,13 +16,26 @@ import {
   restoreProfilesFromBackup,
   type ApiProfile,
 } from './apiProfiles';
+import {
+  loadSiteBadgeConfig,
+  saveSiteBadgeConfig,
+  type SiteBadgeConfig,
+} from './siteBadges';
 
 export interface ZhihuFlowBackupData {
   version: number;
   appName: string;
   exportedAt: string;
+  settingsOnly?: boolean;
   collections: ZhihuCollection[];
   articles: ZhihuArticleItem[];
+  tags?: TagDefinition[];
+  readingRecords?: ReadingRecord[];
+  conversations?: ReadingConversation[];
+  followees?: ZhihuFollowee[];
+  followGroups?: FollowGroup[];
+  readingQueue?: ReadingQueueItem[];
+  siteBadgeConfig?: SiteBadgeConfig;
   /** 新格式：完整档案，但 Key 已置空。 */
   profiles?: ApiProfile[];
   activeProfileId?: string;
@@ -43,38 +66,95 @@ export function formatBackupImportMessage(res: BackupImportResult): string {
   return `🎉 导入成功！已还原 ${res.collectionsCount} 个收藏夹与 ${res.articlesCount} 篇内容。${keyHint}`;
 }
 
+function triggerJsonDownload(filename: string, data: unknown): void {
+  const jsonString = JSON.stringify(data, null, 2);
+  const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 /**
- * 导出全量本地数据（收藏夹、文章、AI提炼、标签、分拣评级、回收站状态）为 JSON 文件
+ * 导出全量本地数据（收藏夹、文章、摘读记录、问答历史、关注、标签与配置档案）为 JSON 文件
  */
 export async function exportAllDataToJson(): Promise<BackupExportResult> {
-  const collections = await db.collections.toArray();
-  const articles = await db.articles.toArray();
-  const store = await loadProfileStore();
+  const [
+    collections,
+    articles,
+    tags,
+    readingRecords,
+    conversations,
+    followees,
+    followGroups,
+    readingQueue,
+    siteBadgeConfig,
+    store,
+  ] = await Promise.all([
+    db.collections.toArray(),
+    db.articles.toArray(),
+    db.tags.toArray(),
+    db.readingRecords.toArray(),
+    db.conversations.toArray(),
+    db.followees.toArray(),
+    db.followGroups.toArray(),
+    db.readingQueue.toArray(),
+    loadSiteBadgeConfig(),
+    loadProfileStore(),
+  ]);
   const settings = getActiveSettings(store);
 
   const backupData: ZhihuFlowBackupData = {
-    version: 1,
+    version: 2,
     appName: 'ZhihuFlow',
     exportedAt: new Date().toISOString(),
     collections,
     articles,
+    tags,
+    readingRecords,
+    conversations,
+    followees,
+    followGroups,
+    readingQueue,
+    siteBadgeConfig,
     profiles: redactProfilesForBackup(store),
     activeProfileId: store.activeProfileId,
-    // 兼容旧版备份读取方；Key 一律置空（ADR-0007）
     settings: settings ? { ...settings, apiKey: '' } : undefined,
   };
 
-  const jsonString = JSON.stringify(backupData, null, 2);
-  const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
   const dateStr = new Date().toISOString().slice(0, 10);
-  a.href = url;
-  a.download = `ZhihuFlow_Backup_${dateStr}_(${articles.length}篇).json`;
-  a.click();
-  URL.revokeObjectURL(url);
+  triggerJsonDownload(`ZhihuFlow_Backup_${dateStr}_(${articles.length}篇).json`, backupData);
 
   return { collectionsCount: collections.length, articlesCount: articles.length };
+}
+
+/**
+ * 仅导出纯配置与提示词（不含文章与历史库），用于快速迁移模型档案、提示词和页面角标开关
+ */
+export async function exportSettingsOnlyToJson(): Promise<void> {
+  const [store, siteBadgeConfig] = await Promise.all([
+    loadProfileStore(),
+    loadSiteBadgeConfig(),
+  ]);
+  const settings = getActiveSettings(store);
+
+  const payload: ZhihuFlowBackupData = {
+    version: 2,
+    appName: 'ZhihuFlow',
+    exportedAt: new Date().toISOString(),
+    settingsOnly: true,
+    collections: [],
+    articles: [],
+    siteBadgeConfig,
+    profiles: redactProfilesForBackup(store),
+    activeProfileId: store.activeProfileId,
+    settings: settings ? { ...settings, apiKey: '' } : undefined,
+  };
+
+  const dateStr = new Date().toISOString().slice(0, 10);
+  triggerJsonDownload(`ZhihuFlow_Settings_${dateStr}.json`, payload);
 }
 
 /**
@@ -89,19 +169,38 @@ export async function importDataFromJsonFile(file: File): Promise<BackupImportRe
         if (!text) throw new Error('文件内容为空！');
         const data = JSON.parse(text) as Partial<ZhihuFlowBackupData>;
 
-        if (!Array.isArray(data.collections) || !Array.isArray(data.articles)) {
+        const isSettingsOnly = Boolean(data.settingsOnly);
+        if (!isSettingsOnly && (!Array.isArray(data.collections) || !Array.isArray(data.articles))) {
           throw new Error('无效的备份文件：未包含有效的收藏夹或文章数据');
         }
 
-        if (data.collections.length > 0) {
-          await db.collections.bulkPut(data.collections);
+        const collections = Array.isArray(data.collections) ? data.collections : [];
+        const articles = Array.isArray(data.articles) ? data.articles : [];
+
+        if (collections.length > 0) await db.collections.bulkPut(collections);
+        if (articles.length > 0) await db.articles.bulkPut(articles);
+        if (Array.isArray(data.tags) && data.tags.length > 0) await db.tags.bulkPut(data.tags);
+        if (Array.isArray(data.readingRecords) && data.readingRecords.length > 0) {
+          await db.readingRecords.bulkPut(data.readingRecords);
         }
-        if (data.articles.length > 0) {
-          await db.articles.bulkPut(data.articles);
+        if (Array.isArray(data.conversations) && data.conversations.length > 0) {
+          await db.conversations.bulkPut(data.conversations);
         }
+        if (Array.isArray(data.followees) && data.followees.length > 0) {
+          await db.followees.bulkPut(data.followees);
+        }
+        if (Array.isArray(data.followGroups) && data.followGroups.length > 0) {
+          await db.followGroups.bulkPut(data.followGroups);
+        }
+        if (Array.isArray(data.readingQueue) && data.readingQueue.length > 0) {
+          await db.readingQueue.bulkPut(data.readingQueue);
+        }
+        if (data.siteBadgeConfig) {
+          await saveSiteBadgeConfig(data.siteBadgeConfig);
+        }
+
         const hasApiBackup = Array.isArray(data.profiles) || Boolean(data.settings?.endpoint);
         if (hasApiBackup) {
-          // 无论新档案还是旧扁平设置，导入的 Key 都会被置空（ADR-0007）
           await restoreProfilesFromBackup({
             profiles: data.profiles,
             activeProfileId: data.activeProfileId,
@@ -110,8 +209,8 @@ export async function importDataFromJsonFile(file: File): Promise<BackupImportRe
         }
 
         resolve({
-          collectionsCount: data.collections.length,
-          articlesCount: data.articles.length,
+          collectionsCount: collections.length,
+          articlesCount: articles.length,
           keyRequiresRefill: hasApiBackup,
         });
       } catch (err) {

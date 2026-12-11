@@ -42,6 +42,21 @@
 | **配置快照** | 任务入队时固定在任务上的那份档案内容；本次运行在 `pinSettings` 中钉住首个待处理任务的快照，不随激活档案变化 | `AIQueueTask.settingsSnapshot`、`pinSettings` | 配置副本、运行时配置 |
 | **连通性测试** | 用目标档案发一次极小真实请求，验证接口、模型与 Key 是否可用，并返回耗时、模型名或分类错误 | `testApiConnection` | ping、健康检查、探测 |
 
+## 阅读、摘读与扩展整理
+
+| 术语 | 定义 | 代码锚点 | 不要写作 |
+| :--- | :--- | :--- | :--- |
+| **AI 侧边栏** | Chrome SidePanel 面板，随当前标签页切换上下文并支持流式总结、多轮追问、快捷追问与个人备注 | `src/views/Sidepanel.tsx` | 聊天框、侧栏 |
+| **摘读记录** | 汇总所有知乎条目与网页的 AI 总结、对话与个人备注的管理中心，支持星标与打包导出 | `src/views/HistoryView.tsx`、`readingRecords` | 历史记录、对话历史 |
+| **星标** | 摘读记录中的永久保护标记；加星标后不受对话数量上限清理或清空操作删除 | `ReadingRecord.starred` | 收藏（留给知乎收藏夹） |
+| **人工已保留** | 用户在分拣台做出的最终保留决定，与 AI 评级建议分离；默认跳过批量细读与 AI 清理 | `ZhihuArticleItem.userKept` | 收藏、已归档 |
+| **个人备注** | 用户为单篇内容或网页撰写的一句话/短篇批注，在分拣台、侧边栏、摘读记录与导出间同步 | `ZhihuArticleItem.userNote`、`ReadingRecord.userNote` | 我的笔记 |
+| **待读清单** | 跨收藏夹挑出的临时待读/精读队列，不影响收藏夹归属与导出 | `readingQueue`、`ReadingQueueDrawer` | 播放列表、稍后再看 |
+| **判断标准** | 针对单个收藏夹设置的筛选准则与专属模型偏好，覆盖全局默认粗读指令 | `ZhihuCollection.criteria` | 规则、标准 |
+| **原站标记** | 直接注入知乎首页、搜索、收藏夹、详情页的 AI 判断、标签与阅读进度徽标 | `src/services/siteBadges.ts`、`entrypoints/content.ts` | 浮窗、角标 |
+| **专注阅读** | 屏蔽知乎周围干扰栏目的纯净全文阅读覆盖层，附带大纲、热评与 AI 快捷追问 | `entrypoints/content.ts` | 阅读视图 |
+| **关注整理** | 与收藏夹平级的关注答主/创作者管理模式，支持活跃度检测、分组与作者标签 | `src/views/FollowsView.tsx`、`zhihuFollows.ts` | 动态分拣 |
+
 ## 三阶段与落库字段
 
 | 阶段 | 枚举 | 输入 | 主要产物 | 完成标记 |
