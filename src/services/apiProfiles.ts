@@ -124,6 +124,20 @@ export function getPinnedSettings(): AISettings | undefined {
   return pinnedSettings;
 }
 
+/** 在单次异步执行期间钉住配置快照，结束或异常时自动恢复之前的钉住状态。 */
+export async function withPinnedSettings<T>(settings: AISettings, fn: () => Promise<T>): Promise<T> {
+  const previous = pinnedSettings;
+  const pinned = { ...settings };
+  pinnedSettings = pinned;
+  try {
+    return await fn();
+  } finally {
+    if (pinnedSettings === pinned) {
+      pinnedSettings = previous;
+    }
+  }
+}
+
 export function addProfile(store: ApiProfileStore, name: string, settings: AISettings): ApiProfileStore {
   const id = `profile-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   return {

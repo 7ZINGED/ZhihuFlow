@@ -20,6 +20,11 @@ export interface ZhihuFlowBackupData {
   settings?: any;
 }
 
+export interface BackupExportResult {
+  collectionsCount: number;
+  articlesCount: number;
+}
+
 export interface BackupImportResult {
   collectionsCount: number;
   articlesCount: number;
@@ -27,10 +32,21 @@ export interface BackupImportResult {
   keyRequiresRefill: boolean;
 }
 
+/** 统一导出成功提示，确保设置面板与侧边栏出口都声明 Key 未写入备份。 */
+export function formatBackupExportMessage(res: BackupExportResult): string {
+  return `备份成功！已导出 ${res.collectionsCount} 个收藏夹与 ${res.articlesCount} 篇内容；API Key 未写入备份。`;
+}
+
+/** 统一导入成功提示，含 API 配置时明确提醒用户重填 Key。 */
+export function formatBackupImportMessage(res: BackupImportResult): string {
+  const keyHint = res.keyRequiresRefill ? ' API Key 已按安全策略置空，请重新填写后再测试连通性。' : '';
+  return `🎉 导入成功！已还原 ${res.collectionsCount} 个收藏夹与 ${res.articlesCount} 篇内容。${keyHint}`;
+}
+
 /**
  * 导出全量本地数据（收藏夹、文章、AI提炼、标签、分拣评级、回收站状态）为 JSON 文件
  */
-export async function exportAllDataToJson(): Promise<{ collectionsCount: number; articlesCount: number }> {
+export async function exportAllDataToJson(): Promise<BackupExportResult> {
   const collections = await db.collections.toArray();
   const articles = await db.articles.toArray();
   const store = await loadProfileStore();

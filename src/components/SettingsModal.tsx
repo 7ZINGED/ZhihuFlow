@@ -35,7 +35,12 @@ import {
   setActiveProfile,
   type ApiProfileStore,
 } from '../services/apiProfiles';
-import { exportAllDataToJson, importDataFromJsonFile } from '../services/backup';
+import {
+  exportAllDataToJson,
+  formatBackupExportMessage,
+  formatBackupImportMessage,
+  importDataFromJsonFile,
+} from '../services/backup';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -156,7 +161,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
   const handleDeleteProfile = async () => {
     if (profileStore.profiles.length <= 1) {
       setMsg('至少需要保留一份 API 配置档案');
-      setTimeout(() => setMsg(''), 2202);
+      setTimeout(() => setMsg(''), 2200);
       return;
     }
     if (!window.confirm(`确定删除当前档案「${profileName}」吗？此操作不可撤销。`)) return;
@@ -171,7 +176,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
       setProfileStore(next);
       loadActiveIntoEditor(next);
       setMsg('档案已删除，已切换到剩余档案');
-      setTimeout(() => setMsg(''), 2202);
+      setTimeout(() => setMsg(''), 2200);
     } catch (e: any) {
       setMsg(`删除失败: ${e.message}`);
     }
@@ -219,7 +224,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
     setBackupLoading(true);
     try {
       const res = await exportAllDataToJson();
-      setBackupMsg(`备份成功！已导出 ${res.collectionsCount} 个收藏夹与 ${res.articlesCount} 篇内容；API Key 未写入备份。`);
+      setBackupMsg(formatBackupExportMessage(res));
     } catch (e: any) {
       setBackupMsg(`导出失败: ${e.message}`);
     } finally {
@@ -234,8 +239,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
     setBackupLoading(true);
     try {
       const res = await importDataFromJsonFile(file);
-      const keyHint = res.keyRequiresRefill ? ' API Key 已按安全策略置空，请重新填写后再测试连通性。' : '';
-      setBackupMsg(`🎉 导入成功！已还原 ${res.collectionsCount} 个收藏夹与 ${res.articlesCount} 篇内容。${keyHint}`);
+      // 重新从 storage 同步导入后的配置档案，避免切回接口页签保存时用旧状态覆盖（ADR-0007）
+      const reloaded = await loadProfileStore();
+      setProfileStore(reloaded);
+      loadActiveIntoEditor(reloaded);
+      setTestResult(null);
+      setBackupMsg(formatBackupImportMessage(res));
       onDataImported?.();
     } catch (err: any) {
       setBackupMsg(`导入失败: ${err.message}`);

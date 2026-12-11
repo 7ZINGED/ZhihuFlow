@@ -14,6 +14,7 @@ import {
   snapshotForTask,
   getPinnedSettings,
   pinSettings,
+  withPinnedSettings,
   type ProfileStorage,
 } from './apiProfiles';
 
@@ -173,6 +174,24 @@ describe('apiProfiles', () => {
     expect(getPinnedSettings()?.model).toBe('pinned-model');
 
     release();
+    expect(getPinnedSettings()).toBeUndefined();
+  });
+
+  it('withPinnedSettings restores previous pinned settings after completion or throw', async () => {
+    const outer = { ...DEFAULT_AI_SETTINGS, model: 'outer-model' };
+    const inner = { ...DEFAULT_AI_SETTINGS, model: 'inner-model' };
+
+    await withPinnedSettings(outer, async () => {
+      expect(getPinnedSettings()?.model).toBe('outer-model');
+      await expect(
+        withPinnedSettings(inner, async () => {
+          expect(getPinnedSettings()?.model).toBe('inner-model');
+          throw new Error('boom');
+        })
+      ).rejects.toThrow('boom');
+      expect(getPinnedSettings()?.model).toBe('outer-model');
+    });
+
     expect(getPinnedSettings()).toBeUndefined();
   });
 });

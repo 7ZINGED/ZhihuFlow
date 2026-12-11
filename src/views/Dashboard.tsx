@@ -56,7 +56,7 @@ import {
   clearQueueStorage 
 } from '../services/aiQueue';
 import { isModeCompleted, reconcileQueueWithProgress } from '../services/queueReconcile';
-import { loadProfileStore, pinSettings, snapshotForTask } from '../services/apiProfiles';
+import { loadProfileStore, snapshotForTask, withPinnedSettings } from '../services/apiProfiles';
 import { acquireQueueLock, releaseQueueLock } from '../services/queueLock';
 import { createQueueEngine, type QueueEngine } from '../services/queueEngine';
 import { findVanishedMemberIds } from '../services/membershipCleanup';
@@ -78,7 +78,12 @@ import {
   generateCollectionDescription,
   getAISettings 
 } from '../services/ai';
-import { exportAllDataToJson, importDataFromJsonFile } from '../services/backup';
+import {
+  exportAllDataToJson,
+  formatBackupExportMessage,
+  formatBackupImportMessage,
+  importDataFromJsonFile,
+} from '../services/backup';
 
 
 export const Dashboard: React.FC = () => {
@@ -163,7 +168,7 @@ export const Dashboard: React.FC = () => {
   const handleExportBackup = async () => {
     try {
       const res = await exportAllDataToJson();
-      showToast(`备份导出成功！已打包 ${res.collectionsCount} 个收藏夹与 ${res.articlesCount} 篇内容。`);
+      showToast(formatBackupExportMessage(res));
     } catch (e: any) {
       alert(`导出备份失败: ${e.message}`);
     }
@@ -176,7 +181,7 @@ export const Dashboard: React.FC = () => {
     setLoading(true);
     try {
       const res = await importDataFromJsonFile(file);
-      showToast(`🎉 备份还原成功！已恢复 ${res.collectionsCount} 个收藏夹与 ${res.articlesCount} 篇内容。`);
+      showToast(formatBackupImportMessage(res));
       await handleSyncCollections();
     } catch (err: any) {
       alert(`导入备份失败: ${err.message}`);
@@ -344,6 +349,7 @@ export const Dashboard: React.FC = () => {
           );
         },
         notify: (message) => showToast(message),
+        runWithSettings: (taskSettings, fn) => withPinnedSettings(taskSettings, fn),
         commit: (next) => {
           setQueueState(next);
           saveQueueToStorage(next);
@@ -357,17 +363,9 @@ export const Dashboard: React.FC = () => {
 
     engineRef.current = engine;
 
-    // ADR-0007：整个队列运行期钉住入队快照，避免切换档案改变在途任务的接口/模型/Key
-    const queuedSettings =
-      tasksList.find((t) => (t.status === 'pending' || t.status === 'processing') && t.settingsSnapshot)?.settingsSnapshot
-      ?? tasksList.find((t) => t.settingsSnapshot)?.settingsSnapshot
-      ?? await getAISettings();
-    const releasePinnedSettings = pinSettings(queuedSettings);
-
     try {
       await engine.run(tasksList, mode);
     } finally {
-      releasePinnedSettings();
       engineRef.current = null;
       // 循环因暂停 / 完成而退出：释放所有权，允许用户在本页或其他页重新接管
       releaseQueueLock();
@@ -765,7 +763,13 @@ export const Dashboard: React.FC = () => {
         onOpenSettings={() => setIsSettingsOpen(true)}
       />
 
-      <SettingsModal isOpen={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} />
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        onDataImported={() => {
+          void handleSyncCollections();
+        }}
+      />
       <AutoOrganizeModal
         isOpen={isAutoOrganizeOpen}
         onClose={() => setIsAutoOrganizeOpen(false)}

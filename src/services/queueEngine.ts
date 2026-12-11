@@ -44,6 +44,8 @@ export interface QueueEngineDeps {
   notify(message: string): void;
   /** UI 更新 + 持久化，由调用方决定实现 */
   commit(state: AIQueueState): void;
+  /** 可选：在单篇/单批执行期间钉住该任务携带的配置快照（ADR-0007） */
+  runWithSettings?<T>(settings: AISettings, fn: () => Promise<T>): Promise<T>;
   now(): number;
   sleep(ms: number): Promise<void>;
   log?(message: string, error?: unknown): void;
@@ -51,6 +53,34 @@ export interface QueueEngineDeps {
 
 const CHUNK_DELAY_MS = 300;
 const CIRCUIT_BREAK_THRESHOLD = 3;
+
+function snapshotKey(settings?: AISettings): string {
+  return settings ? JSON.stringify(settings) : '';
+}
+
+function partitionCategorizeChunks(
+  tasks: AIQueueTask[],
+  fallbackSettings: AISettings
+): Array<{ tasks: AIQueueTask[]; settings: AISettings }> {
+  const chunks: Array<{ tasks: AIQueueTask[]; settings: AISettings }> = [];
+  let index = 0;
+  while (index < tasks.length) {
+    const head = tasks[index];
+    if (!head) break;
+    const chunkSettings = head.settingsSnapshot ?? fallbackSettings;
+    const headKey = snapshotKey(head.settingsSnapshot);
+    const maxSize = resolveChunkSize(chunkSettings, 'categorize');
+    const slice: AIQueueTask[] = [];
+    while (index < tasks.length && slice.length < maxSize) {
+      const current = tasks[index];
+      if (!current || snapshotKey(current.settingsSnapshot) !== headKey) break;
+      slice.push(current);
+      index += 1;
+    }
+    chunks.push({ tasks: slice, settings: chunkSettings });
+  }
+  return chunks;
+}
 
 export function resolveChunkSize(settings: AISettings, mode: QueueMode): number {
   let size = 20;
@@ -148,15 +178,29 @@ export class QueueEngine {
 
     try {
       if (mode === 'categorize') {
-        for (let c = 0; c < tasks.length; c += chunkSize) {
+        const chunks = partitionCategorizeChunks(tasks, settings);
+        const categorizeTotalChunks = Math.max(1, chunks.length);
+        let processedCount = 0;
+
+        for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
           if (this.paused) break;
 
-          const chunkTasks = tasks.slice(c, c + chunkSize);
+          const chunk = chunks[chunkIdx];
+          if (!chunk) continue;
+          const chunkTasks = chunk.tasks;
+          const chunkSettings = chunk.settings;
           const pendingChunkTasks = chunkTasks.filter((t) => t.status !== 'done');
-          if (pendingChunkTasks.length === 0) continue;
+          if (pendingChunkTasks.length === 0) {
+            processedCount += chunkTasks.length;
+            continue;
+          }
 
-          const currentChunkNum = Math.floor(c / chunkSize) + 1;
-          const chunkInfo = { currentChunk: currentChunkNum, totalChunks, chunkSize };
+          const currentChunkNum = chunkIdx + 1;
+          const chunkInfo = {
+            currentChunk: currentChunkNum,
+            totalChunks: categorizeTotalChunks,
+            chunkSize: resolveChunkSize(chunkSettings, mode),
+          };
 
           pendingChunkTasks.forEach((t) => {
             t.status = 'processing';
@@ -167,7 +211,7 @@ export class QueueEngine {
             status: 'running',
             mode,
             tasks,
-            currentTitle: `第 ${currentChunkNum}/${totalChunks} 批 (${pendingChunkTasks.length} 篇打包极速打标中...)`,
+            currentTitle: `第 ${currentChunkNum}/${categorizeTotalChunks} 批 (${pendingChunkTasks.length} 篇打包极速打标中...)`,
             chunkInfo,
             synthesizedTaxonomy: taxonomy,
           });
@@ -177,43 +221,45 @@ export class QueueEngine {
             const chunkArticles = await this.deps.loadArticles(chunkIds);
 
             if (chunkArticles.length > 0) {
-              if (taxonomy.length === 0 || c % (chunkSize * 2) === 0) {
-                this.deps.notify(`🏷️ [分批 ${currentChunkNum}/${totalChunks}] 正在提炼本批全局收敛标签...`);
-                taxonomy = await this.deps.synthesizeTaxonomy(chunkArticles, {
-                  maxGlobalTags: settings.maxGlobalTags,
-                  adaptiveGlobalTags: settings.adaptiveGlobalTags,
-                  customPrompt: settings.customCategorizePrompt,
+              await this.executeWithSettings(chunkSettings, async () => {
+                if (taxonomy.length === 0 || processedCount % (chunkInfo.chunkSize * 2) === 0) {
+                  this.deps.notify(`🏷️ [分批 ${currentChunkNum}/${categorizeTotalChunks}] 正在提炼本批全局收敛标签...`);
+                  taxonomy = await this.deps.synthesizeTaxonomy(chunkArticles, {
+                    maxGlobalTags: chunkSettings.maxGlobalTags,
+                    adaptiveGlobalTags: chunkSettings.adaptiveGlobalTags,
+                    customPrompt: chunkSettings.customCategorizePrompt,
+                  });
+                }
+
+                this.deps.notify(
+                  `⚡ [分批 ${currentChunkNum}/${categorizeTotalChunks}] 正在 1 次请求中打包完成 ${chunkArticles.length} 篇分类与归属...`
+                );
+                const resultMap = await this.deps.batchCategorize(chunkArticles, this.deps.collections, {
+                  batchTaxonomy: taxonomy,
+                  maxTagCount: chunkSettings.maxTagCount,
+                  allowModifyDescription: chunkSettings.allowModifyDescription,
                 });
-              }
 
-              this.deps.notify(
-                `⚡ [分批 ${currentChunkNum}/${totalChunks}] 正在 1 次请求中打包完成 ${chunkArticles.length} 篇分类与归属...`
-              );
-              const resultMap = await this.deps.batchCategorize(chunkArticles, this.deps.collections, {
-                batchTaxonomy: taxonomy,
-                maxTagCount: settings.maxTagCount,
-                allowModifyDescription: settings.allowModifyDescription,
+                const allowModifyTags = chunkSettings.allowModifyTags ?? true;
+                const allowModifyDesc = chunkSettings.allowModifyDescription ?? true;
+                const maxTagCount = chunkSettings.maxTagCount || 2;
+
+                for (const art of chunkArticles) {
+                  const res = resultMap.get(art.id);
+                  if (!res) continue;
+
+                  const keepExistingTags = !allowModifyTags && !!art.tags && art.tags.length > 0;
+                  const patch: Partial<ZhihuArticleItem> = {
+                    aiCategory: res.recommendedCategory,
+                    aiCategoryReason: res.categorizeReason,
+                    aiClassifiedAt: this.deps.now(),
+                  };
+                  if (!keepExistingTags) patch.tags = res.tags.slice(0, maxTagCount);
+                  if (allowModifyDesc && res.summary) patch.aiSummary = res.summary;
+
+                  await this.deps.updateArticle(art.id, patch);
+                }
               });
-
-              const allowModifyTags = settings.allowModifyTags ?? true;
-              const allowModifyDesc = settings.allowModifyDescription ?? true;
-              const maxTagCount = settings.maxTagCount || 2;
-
-              for (const art of chunkArticles) {
-                const res = resultMap.get(art.id);
-                if (!res) continue;
-
-                const keepExistingTags = !allowModifyTags && !!art.tags && art.tags.length > 0;
-                const patch: Partial<ZhihuArticleItem> = {
-                  aiCategory: res.recommendedCategory,
-                  aiCategoryReason: res.categorizeReason,
-                  aiClassifiedAt: this.deps.now(),
-                };
-                if (!keepExistingTags) patch.tags = res.tags.slice(0, maxTagCount);
-                if (allowModifyDesc && res.summary) patch.aiSummary = res.summary;
-
-                await this.deps.updateArticle(art.id, patch);
-              }
 
               pendingChunkTasks.forEach((t) => {
                 t.status = 'done';
@@ -243,10 +289,11 @@ export class QueueEngine {
             }
           }
 
+          processedCount += chunkTasks.length;
           this.commitStep(mode, tasks, chunkInfo, taxonomy);
 
           if (this.paused) break;
-          if (c + chunkSize < tasks.length) await this.deps.sleep(CHUNK_DELAY_MS);
+          if (chunkIdx < chunks.length - 1) await this.deps.sleep(CHUNK_DELAY_MS);
         }
       } else {
         for (let i = 0; i < tasks.length; i++) {
@@ -256,6 +303,7 @@ export class QueueEngine {
           if (!task) continue;
           if (task.status === 'done') continue;
 
+          const taskSettings = task.settingsSnapshot ?? settings;
           const currentChunkNum = Math.floor(i / chunkSize) + 1;
           const chunkInfo = { currentChunk: currentChunkNum, totalChunks, chunkSize };
 
@@ -277,7 +325,9 @@ export class QueueEngine {
               task.status = 'failed';
               task.error = '文章不存在或已在知乎失效';
             } else {
-              await this.deps.analyzeSingle(article, task.mode);
+              await this.executeWithSettings(taskSettings, () =>
+                this.deps.analyzeSingle(article, task.mode)
+              );
               task.status = 'done';
               consecutiveErrors = 0;
             }
@@ -305,6 +355,13 @@ export class QueueEngine {
     }
 
     return this.state;
+  }
+
+  private executeWithSettings<T>(settings: AISettings, fn: () => Promise<T>): Promise<T> {
+    if (this.deps.runWithSettings) {
+      return this.deps.runWithSettings(settings, fn);
+    }
+    return fn();
   }
 
   private commitStep(
