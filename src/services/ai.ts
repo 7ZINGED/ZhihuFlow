@@ -61,8 +61,9 @@ function resolveChatTarget(settings: AISettings): ChatTarget {
   }
 
   const endpointUrl = normalizeEndpoint(settings.endpoint);
+  const cleanKey = (settings.apiKey || '').replace(/^Bearer\s+/i, '').trim();
   const isLocal = endpointUrl.includes('127.0.0.1') || endpointUrl.includes('localhost') || endpointUrl.includes(':11434');
-  if (!isLocal && !settings.apiKey?.trim()) {
+  if (!isLocal && !cleanKey) {
     return {
       ok: false,
       reason: 'auth',
@@ -73,8 +74,8 @@ function resolveChatTarget(settings: AISettings): ChatTarget {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (settings.apiKey?.trim()) {
-    headers['Authorization'] = `Bearer ${settings.apiKey.trim()}`;
+  if (cleanKey) {
+    headers['Authorization'] = `Bearer ${cleanKey}`;
   }
   return { ok: true, endpointUrl, headers };
 }
@@ -89,6 +90,7 @@ async function postChatCompletions(
       method: 'POST',
       headers: target.headers,
       body: JSON.stringify(body),
+      referrerPolicy: 'no-referrer',
       signal,
     });
   } catch (netErr: any) {
@@ -157,6 +159,7 @@ export async function testApiConnection(settings: AISettings): Promise<Connectio
     response = await postChatCompletions(target, {
       model: settings.model.trim(),
       messages: [{ role: 'user', content: 'ping' }],
+      stream: false,
       max_tokens: 1,
       temperature: 0,
     });
@@ -174,11 +177,30 @@ export async function testApiConnection(settings: AISettings): Promise<Connectio
   if (!response.ok) {
     const errorText = await response.text();
     const category: ConnectionTestCategory = response.status === 401 || response.status === 403 ? 'auth' : 'response';
+    const mapped = mapHttpError(response.status, errorText);
+    let extraHint = '';
+    if (response.status === 404) {
+      const modelsUrl = target.endpointUrl.replace(/\/chat\/completions$/, '/models');
+      let modelsOk = false;
+      try {
+        const modelsRes = await fetch(modelsUrl, {
+          method: 'GET',
+          headers: target.headers,
+          referrerPolicy: 'no-referrer',
+        });
+        modelsOk = modelsRes.ok;
+      } catch {
+        modelsOk = false;
+      }
+      extraHint = modelsOk
+        ? `（请求路径 ${target.endpointUrl}，但 ${modelsUrl} 可访问——请核对模型名或 /chat/completions 路由）`
+        : `（实际请求 ${target.endpointUrl}）`;
+    }
     return {
       ok: false,
       latencyMs,
       category,
-      message: `AI 请求失败 [${response.status}]: ${mapHttpError(response.status, errorText)}`,
+      message: `AI 请求失败 [${response.status}]: ${mapped}${extraHint}`,
     };
   }
 

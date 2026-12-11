@@ -24,6 +24,7 @@ import { type AISettings } from '../db';
 import {
   DEFAULT_TRIAGE_PROMPT,
   DEFAULT_CATEGORIZE_PROMPT,
+  normalizeEndpoint,
   testApiConnection,
   type ConnectionTestResult,
 } from '../services/ai';
@@ -535,6 +536,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
                     placeholder="例如: https://api.deepseek.com/v1"
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 dark:text-slate-100"
                   />
+                  {settings.endpoint.trim() && (
+                    <p className="mt-1 text-[10px] text-slate-400 dark:text-slate-500 font-mono truncate">
+                      实际请求：POST {normalizeEndpoint(settings.endpoint)}
+                    </p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

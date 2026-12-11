@@ -67,8 +67,11 @@ describe('normalizeTags', () => {
 });
 
 describe('mapHttpError', () => {
-  it('优先取 JSON 里的 error.message', () => {
+  it('优先取 JSON 里的 error.message 与 detail', () => {
     expect(mapHttpError(400, '{"error":{"message":"model not found"}}')).toBe('model not found');
+    expect(mapHttpError(404, '{"detail":"Model gemini-4-hydrogen not found"}')).toBe(
+      'Model gemini-4-hydrogen not found'
+    );
   });
 
   it('HTML 错误页给出端点提示', () => {

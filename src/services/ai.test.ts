@@ -64,7 +64,31 @@ describe('testApiConnection', () => {
     expect(init?.headers?.Authorization).toBe('Bearer sk-test-connectivity');
     const body = JSON.parse(init?.body);
     expect(body.max_tokens).toBe(1);
+    expect(body.stream).toBe(false);
     expect(body.model).toBe('deepseek-chat');
+  });
+
+  it('自动剔除误粘的 Bearer 前缀并在 404 时给出完整请求路径提示', async () => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url.endsWith('/models')) {
+        return { ok: true, status: 200, text: async () => '{}' };
+      }
+      return { ok: false, status: 404, text: async () => '' };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await testApiConnection({
+      ...settings,
+      endpoint: 'http://localhost:8083/v1',
+      model: 'gemini-4-hydrogen',
+      apiKey: 'Bearer sk-test-clean',
+    });
+
+    const firstInit = fetchMock.mock.calls[0]?.[1] as any;
+    expect(firstInit?.headers?.Authorization).toBe('Bearer sk-test-clean');
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('http://localhost:8083/v1/chat/completions');
+    expect(res.message).toContain('/models 可访问');
   });
 
   it('配置缺失时不发请求', async () => {
