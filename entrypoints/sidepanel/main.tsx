@@ -1,13 +1,13 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { Dashboard } from '../../src/views/Dashboard';
+import { Sidepanel } from '../../src/views/Sidepanel';
 import { ErrorBoundary } from '../../src/components/ErrorBoundary';
 import '../../src/styles/globals.css';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <Dashboard />
+      <Sidepanel />
     </ErrorBoundary>
   </React.StrictMode>
 );

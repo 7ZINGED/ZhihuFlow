@@ -9,30 +9,35 @@ export default defineConfig({
   }),
   manifest: {
     name: '知流 · ZhihuFlow (知乎摘读与分拣台)',
-    description: '用 AI 读完并分拣知乎收藏夹：卡片流速览、AI 观点提炼、批量重分类/取消收藏、Markdown & Obsidian 导出',
-    version: '1.0.0',
+    description: '用 AI 读完并分拣知乎收藏夹、关注与网页摘读：AI 侧边栏问答、卡片流速览、原站标记、批量整理、Markdown & Obsidian 导出',
+    version: '1.1.0',
     permissions: [
       'storage',
+      'unlimitedStorage',
       'sidePanel',
       'activeTab',
+      'tabs',
       'scripting',
-      'cookies'
+      'cookies',
     ],
     host_permissions: [
       '*://*.zhihu.com/*',
       'https://api.deepseek.com/*',
       'https://api.openai.com/*',
-      'http://localhost:*/*',
-      'http://127.0.0.1:*/*',
+      'http://localhost/*',
+      'https://localhost/*',
+      'http://127.0.0.1/*',
+      'https://127.0.0.1/*',
       'https://open.bigmodel.cn/*',
       'https://generativelanguage.googleapis.com/*',
-      'https://api.moonshot.cn/*'
+      'https://api.moonshot.cn/*',
     ],
+    optional_host_permissions: ['http://*/*', 'https://*/*'],
     side_panel: {
       default_path: 'sidepanel.html',
     },
     action: {
-      default_title: '打开知乎收藏夹分拣台',
+      default_title: '知流 · ZhihuFlow',
     },
   },
 });

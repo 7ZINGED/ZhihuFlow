@@ -3,15 +3,19 @@ import type { AISettings } from '../db';
 import {
   DEFAULT_CATEGORIZE_PROMPT,
   DEFAULT_TRIAGE_PROMPT,
+  buildAiTaggingMessages,
   buildBatchCategorizeMessages,
   buildCategorizeMessages,
   buildCollectionDescriptionMessages,
   buildDeepReadMessages,
   buildQuickTriageMessages,
+  buildSidepanelChatMessages,
   buildTaxonomyMessages,
   measureQuickTriageContent,
+  normalizeQuickPrompts,
   resolveBatchCategorizeConfig,
   resolveCategorizeConfig,
+  resolveSidepanelPrompts,
   resolveTaxonomyConfig,
 } from './aiPrompts';
 
@@ -285,5 +289,57 @@ describe('全局聚类与收藏夹简介', () => {
     expect(prompt).toContain('标题14');
     expect(prompt).not.toContain('标题15');
     expect(prompt).not.toContain('\n  正文摘要: a \n b');
+  });
+});
+
+describe('侧边栏与 AI 打标签提示词', () => {
+  it('知乎与网页使用两套独立提示词和快捷追问，并限制最多 12 条去重', () => {
+    const zh = resolveSidepanelPrompts(
+      settings({ zhihuQuickPrompts: ['Q1', 'Q1', ...Array.from({ length: 15 }, (_, i) => `P${i}`)] }),
+      'zhihu'
+    );
+    const web = resolveSidepanelPrompts(settings({ webSystemPrompt: '自定义网页系统提示词' }), 'web');
+
+    expect(zh.quickPrompts).toHaveLength(12);
+    expect(zh.quickPrompts[0]).toBe('Q1');
+    expect(web.systemPrompt).toBe('自定义网页系统提示词');
+    expect(normalizeQuickPrompts(['  ', 'A', 'A', 'B'], [])).toEqual(['A', 'B']);
+  });
+
+  it('侧边栏对话消息拼接注入正文、备注、热评与历史轮次', () => {
+    const msgs = buildSidepanelChatMessages(
+      {
+        kind: 'zhihu',
+        title: '知乎好问题',
+        url: 'https://www.zhihu.com/question/1',
+        author: '作者A',
+        bodyText: '正文'.repeat(15_000),
+        hotComments: ['评论1', '评论2'],
+        userNote: '个人笔记',
+      },
+      [{ role: 'user', content: '上一轮' }, { role: 'assistant', content: '上轮回答' }],
+      '继续展开',
+      settings()
+    );
+
+    expect(msgs[1]?.content).toContain('用户备注：个人笔记');
+    expect(msgs[1]?.content).toContain('评论1');
+    expect(msgs[1]?.content.length).toBeLessThan(26_000);
+    expect(msgs.at(-1)).toEqual({ role: 'user', content: '继续展开' });
+  });
+
+  it('AI 打标签提示词把新建上限与去标签权限约束写明', () => {
+    const msgs = buildAiTaggingMessages({
+      unitLabel: '摘读记录',
+      instruction: '按领域分类',
+      candidates: [{ id: 'r1', title: '条目一', brief: '摘要', existingTags: ['旧标签'] }],
+      availableTags: [{ name: '架构', description: '系统设计相关' }],
+      newTagLimit: 0,
+      allowRemove: false,
+    });
+
+    expect(msgs[0]?.content).toContain('最多建议新建 0 个标签');
+    expect(msgs[0]?.content).toContain('禁止去掉已有标签');
+    expect(msgs[1]?.content).toContain('架构：系统设计相关');
   });
 });

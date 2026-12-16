@@ -88,6 +88,7 @@ export function mapHttpError(status: number, bodyText: string): string {
   try {
     const parsed = JSON.parse(body);
     if (parsed?.error?.message) message = String(parsed.error.message);
+    else if (typeof parsed?.detail === 'string' && parsed.detail.trim()) message = parsed.detail.trim();
   } catch {
     // 非 JSON：保留原文
   }

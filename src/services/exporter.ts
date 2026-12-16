@@ -1,4 +1,5 @@
 import { type ZhihuArticleItem } from '../db';
+import { downloadZipFile, type ZipEntryInput } from './zipExport';
 
 /**
  * 将知乎收藏文章与 AI 分析提炼格式化为标准 Markdown
@@ -49,6 +50,12 @@ ${
   takeaways
     ? `### 核心要点
 ${takeaways}`
+    : ''
+}
+
+${
+  article.userNote
+    ? `> **📝 个人备注**: ${article.userNote}`
     : ''
 }
 
@@ -124,4 +131,64 @@ export function sendToObsidian(
 export async function copyMarkdownToClipboard(article: ZhihuArticleItem): Promise<void> {
   const content = formatArticleToMarkdown(article);
   await navigator.clipboard.writeText(content);
+}
+
+export function formatArticlesDigestMarkdown(articles: readonly ZhihuArticleItem[]): string {
+  const nowStr = new Date().toISOString().slice(0, 10);
+  const header = `# 知乎收藏精选汇总 (${articles.length} 篇)\n\n导出日期: ${nowStr}\n\n---\n\n`;
+  return (
+    header +
+    articles
+      .map((a, idx) => {
+        const ratingMap: Record<string, string> = { keep: '值得留', discard: '可清理', review: '不确定' };
+        const rating = a.aiTriageRating ? ratingMap[a.aiTriageRating] || a.aiTriageRating : '未评级';
+        const tags = (a.tags || []).map((t) => `#${t}`).join(' ');
+        const lines = [
+          `## ${idx + 1}. ${a.title}`,
+          `- 来源: [${a.authorName || '知乎用户'}](${a.url}) | 收藏夹: ${a.collectionTitle} | AI评级: **${rating}**`,
+          tags ? `- 标签: ${tags}` : '',
+          a.aiSummary ? `- **AI 摘要**: ${a.aiSummary}` : '',
+          a.aiKeyTakeaways?.length ? `- **核心要点**:\n${a.aiKeyTakeaways.map((k) => `  - ${k}`).join('\n')}` : '',
+          a.userNote ? `- **个人备注**: ${a.userNote}` : '',
+        ].filter(Boolean);
+        return lines.join('\n');
+      })
+      .join('\n\n---\n\n')
+  );
+}
+
+export function downloadArticlesDigestMarkdown(
+  articles: readonly ZhihuArticleItem[],
+  filename = `zhihuflow-digest-${new Date().toISOString().slice(0, 10)}.md`
+): void {
+  const content = formatArticlesDigestMarkdown(articles);
+  const blob = new Blob([content], { type: 'text/markdown;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function downloadArticlesZip(
+  articles: readonly ZhihuArticleItem[],
+  filename = `zhihuflow-articles-${new Date().toISOString().slice(0, 10)}.zip`
+): void {
+  const usedNames = new Set<string>();
+  const entries: ZipEntryInput[] = articles.map((article, idx) => {
+    const base =
+      article.title.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 50) ||
+      `article-${idx + 1}`;
+    let candidate = `${base}.md`;
+    if (usedNames.has(candidate)) {
+      candidate = `${base}_${article.contentId || idx + 1}.md`;
+    }
+    usedNames.add(candidate);
+    return {
+      name: candidate,
+      content: formatArticleToMarkdown(article),
+    };
+  });
+  downloadZipFile(filename, entries);
 }

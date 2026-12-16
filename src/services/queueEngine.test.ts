@@ -258,4 +258,81 @@ describe('QueueEngine 生命周期', () => {
     expect(seen).toContain('running');
     expect(seen.at(-1)).toBe('completed');
   });
+
+  it('混合入队不同档案快照时，每篇按各自快照运行而非全部钉死在第一条', async () => {
+    const profileA = { ...settings, model: 'model-a' };
+    const profileB = { ...settings, model: 'model-b' };
+    const observedModels: string[] = [];
+    let currentSettings = settings;
+
+    const { deps } = harness({
+      runWithSettings: async (s, fn) => {
+        const prev = currentSettings;
+        currentSettings = s;
+        try {
+          return await fn();
+        } finally {
+          currentSettings = prev;
+        }
+      },
+      analyzeSingle: async () => {
+        observedModels.push(currentSettings.model);
+      },
+    });
+
+    await createQueueEngine(deps).run(
+      [
+        { ...task('a'), settingsSnapshot: profileA },
+        { ...task('b'), settingsSnapshot: profileB },
+      ],
+      'quick'
+    );
+
+    expect(observedModels).toEqual(['model-a', 'model-b']);
+  });
+
+  it('分类模式下不同档案快照的任务拆批处理并各自使用对应快照', async () => {
+    const profileA = { ...settings, model: 'model-a', maxTagCount: 1 };
+    const profileB = { ...settings, model: 'model-b', maxTagCount: 3 };
+    const batchCalls: Array<{ ids: string[]; model: string; maxTagCount?: number }> = [];
+    let currentSettings = settings;
+
+    const { deps } = harness({
+      runWithSettings: async (s, fn) => {
+        const prev = currentSettings;
+        currentSettings = s;
+        try {
+          return await fn();
+        } finally {
+          currentSettings = prev;
+        }
+      },
+      batchCategorize: async (articles, _cols, options) => {
+        batchCalls.push({
+          ids: articles.map((a) => a.id),
+          model: currentSettings.model,
+          maxTagCount: options.maxTagCount,
+        });
+        return new Map(
+          articles.map((a) => [
+            a.id,
+            { tags: ['标签1'], recommendedCategory: '技术', categorizeReason: '主题匹配' },
+          ])
+        );
+      },
+    });
+
+    await createQueueEngine(deps).run(
+      [
+        { ...task('1'), mode: 'categorize', settingsSnapshot: profileA },
+        { ...task('2'), mode: 'categorize', settingsSnapshot: profileB },
+      ],
+      'categorize'
+    );
+
+    expect(batchCalls).toEqual([
+      { ids: ['1'], model: 'model-a', maxTagCount: 1 },
+      { ids: ['2'], model: 'model-b', maxTagCount: 3 },
+    ]);
+  });
 });

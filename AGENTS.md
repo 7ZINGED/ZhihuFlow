@@ -15,9 +15,9 @@ ZhihuFlow（知流）是一个 WXT + React 19 的 Chrome MV3 扩展：把知乎�
 
 ## Layout
 
-- `entrypoints/` — WXT 入口：`background.ts`、`content.ts`、`dashboard/`、`sidepanel/`
-- `src/views/Dashboard.tsx` — 分拣台主界面：状态持有与编排，UI 已拆到 `components/`、逻辑已拆到 `hooks/`
-- `src/components/` — 文章卡片、设置、自动重分类、队列进度条，以及从 Dashboard 拆出的 `Sidebar`、`FilterBar`、`TagFilterBar`、`BatchActionBar`、`ArticleList`、`QueueStatusPanel`
+- `entrypoints/` — WXT 入口：`background.ts`、`content.ts`、`dashboard/`、`sidepanel/`、`popup/`、`records/`
+- `src/views/` — 核心页面视图：`Dashboard.tsx`（收藏夹分拣台）、`FollowsView.tsx`（创作者关注整理）、`Sidepanel.tsx`（AI 交互侧边栏）、`Popup.tsx`（扩展工具栏浮窗）、`HistoryView.tsx`（摘读记录中心）
+- `src/components/` — 文章卡片、设置、自动重分类、队列进度条、`Sidebar`、`FilterBar`、`TagFilterBar`、`BatchActionBar`、`ArticleList`、`QueueStatusPanel`、`RichMarkdown`、`TagPickerPopover`、`TagManageModal`、`AITagPreviewModal`、`CollectionCriteriaModal`、`SplitPreviewPane`、`ReadingQueueDrawer`、`ShortcutsHelpModal`
 - `src/hooks/` — 从 Dashboard 拆出的行为 hook：`useArticleActions`、`useCollectionSync`、`createSingleAnalysis`（单篇分析工厂）
 - `src/services/ai.ts` — OpenAI 兼容客户端、粗读 / 分类 / 精读的编排与结果解析
 - `src/services/aiPrompts.ts` — 三阶段提示词的唯一来源：配置解析 + 消息数组构造（纯函数，模板改动必须过快照）
@@ -26,9 +26,13 @@ ZhihuFlow（知流）是一个 WXT + React 19 的 Chrome MV3 扩展：把知乎�
 - `src/services/queueEngine.ts` — 队列推进深模块：分片、暂停、熔断、重试（端口注入，不依赖 React / Dexie）
 - `src/services/queueReconcile.ts` — 按文章字段对账队列状态（ADR-0004）
 - `src/services/queueLock.ts` — 队列单写者锁
-- `src/services/zhihuApi.ts` — 知乎登录态、收藏夹抓取（含完整性标志）、移动 / 删除 / 评论接口
+- `src/services/zhihuApi.ts`、`zhihuFollows.ts` — 知乎登录态、收藏夹抓取与 CRUD（含完整性标志）、关注列表与停更检测、移动 / 删除 / 评论接口
+- `src/services/siteBadges.ts`、`siteBadgesBridge.ts` — 原生知乎页面角标矩阵配置、表面识别与 background 数据桥接
+- `src/services/pageExtract.ts`、`readingRecords.ts` — 网页/知乎正文提取（Noise 过滤）、摘读记录与 500 条非星标对话上限管理
+- `src/services/tagSystem.ts`、`undoJournal.ts` — 11 色结构化标签体系、作用域管理与持久化撤销日志
+- `src/services/permissions.ts`、`aiCapabilities.ts`、`rateLimit.ts`、`storageStats.ts` — 动态域名权限、模型能力注入、限流退避与本地存储诊断
 - `src/services/membershipCleanup.ts` — 成员关系消失的差集纯函数（ADR-0006）
-- `src/services/exporter.ts`、`backup.ts` — Markdown / Obsidian 导出与本地备份
+- `src/services/exporter.ts`、`csvExport.ts`、`zipExport.ts`、`backup.ts`、`markdownMath.ts` — Markdown / CSV / 无压缩 ZIP / Obsidian 导出、备份与数学公式渲染
 - `src/db/index.ts` — Dexie 数据库、`safeUpsertArticles` 增量合并
 - `GLOSSARY.md` — 领域词汇表，写票 / 测试名 / UI 文案前先查
 - `docs/agents/` — 工程技能使用的仓库约定
@@ -66,8 +70,15 @@ ZhihuFlow（知流）是一个 WXT + React 19 的 Chrome MV3 扩展：把知乎�
 | `src/services/aiQueue.ts` | 持久化与刷新恢复 |
 | `src/services/membershipCleanup.ts` | 成员关系差集：同收藏夹隔离、跳过已在回收站的行 |
 | `src/services/zhihuApi.fetch.test.ts` | 抓取完整性：分页走完 / 备用接口 / 异常响应 / 缺分页信息 |
-| `src/services/aiPrompts.ts` | 截断 3000 字、标签上限钳制、标签池 / 备选收藏夹注入、描述开关、精读全文与热评 |
+| `src/services/aiPrompts.ts` | 截断 3000 字、标签上限钳制、标签池 / 备选收藏夹注入、描述开关、精读全文与热评、双套侧边栏提示词 |
 | `src/services/ai.prompts.snapshot.test.ts` | 9 组请求体逐字快照：证明提示词搬移「只搬不改」 |
+| `src/services/pageExtract.ts` | 知乎与泛网页正文提取（跳过 script/style/nav 噪声、保留作者 token） |
+| `src/services/readingRecords.ts` | 摘读记录去重合并、★ 星标豁免 500 条对话上限、ZIP 打包条目 |
+| `src/services/tagSystem.ts` | 11 色高对比色板、作用域规则重命名/删除与文章联动清理 |
+| `src/services/siteBadges.ts` & `siteBadgesBridge.ts` | 五类知乎页面上下文识别、多收藏夹角标聚合、原站标签回写与进度防回退 |
+| `src/services/zhihuFollows.ts` | 创作者活跃度/停更/注销分类、本地标签保留合并与最近动态解析 |
+| `src/services/permissions.ts` & `aiCapabilities.ts` & `rateLimit.ts` | 可选域名按需授权、Thinking/WebSearch 注入与 429/412 退避分类 |
+| `src/services/csvExport.ts` & `zipExport.ts` & `storageStats.ts` & `undoJournal.ts` | CSV BOM 导出、纯 TS STORE ZIP CRC32 打包、存储预算快照与持久化撤销栈 |
 
 待补（见 `.scratch/foundation/`）：`formatRawContent`。
 
