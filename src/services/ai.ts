@@ -1,4 +1,5 @@
 import { type AISettings } from '../db';
+import { DEFAULT_AI_SETTINGS, getActiveSettings, getPinnedSettings, loadProfileStore } from './apiProfiles';
 import { mapHttpError, normalizeTags, parseAiJson, stripCodeFence } from './aiParse';
 import {
   DEFAULT_CATEGORIZE_PROMPT,
@@ -22,32 +23,12 @@ import {
 export { DEFAULT_TRIAGE_PROMPT, DEFAULT_CATEGORIZE_PROMPT } from './aiPrompts';
 export type { CategorizeOptions } from './aiPrompts';
 
-export const DEFAULT_AI_SETTINGS: AISettings = {
-  endpoint: 'https://api.deepseek.com/v1',
-  model: 'deepseek-chat',
-  apiKey: '',
-  customTriagePrompt: DEFAULT_TRIAGE_PROMPT,
-  customCategorizePrompt: DEFAULT_CATEGORIZE_PROMPT,
-  maxTagCount: 2,
-  allowModifyTags: true,
-  allowModifyDescription: true,
-  batchLimitQuick: 30,
-  batchLimitCategorize: 20,
-  batchLimitDeep: 10,
-  maxGlobalTags: 8,
-  adaptiveGlobalTags: true,
-};
-
 export async function getAISettings(): Promise<AISettings> {
-  const result = await chrome.storage.local.get(['ai_settings']);
-  return {
-    ...DEFAULT_AI_SETTINGS,
-    ...(result.ai_settings || {}),
-  };
-}
-
-export async function saveAISettings(settings: AISettings): Promise<void> {
-  await chrome.storage.local.set({ ai_settings: settings });
+  // 队列运行期间由 pinSettings 钉住入队快照；此时忽略档案切换（ADR-0007）
+  const pinned = getPinnedSettings();
+  if (pinned) return pinned;
+  const store = await loadProfileStore();
+  return getActiveSettings(store) ?? DEFAULT_AI_SETTINGS;
 }
 
 export function normalizeEndpoint(url: string): string {
@@ -58,44 +39,147 @@ export function normalizeEndpoint(url: string): string {
   return `${clean}/chat/completions`;
 }
 
-async function callChatCompletions(
-  messages: { role: string; content: string }[],
-  temperature = 0.3
-): Promise<string> {
-  const settings = await getAISettings();
-  if (!settings.endpoint || !settings.model) {
-    throw new Error('未配置 AI 接口或模型名称，请前往右上角「设置」面板配置！');
+type ChatTarget =
+  | { ok: true; endpointUrl: string; headers: Record<string, string> }
+  | { ok: false; reason: 'config' | 'auth'; message: string };
+
+/** 正式调用与连通性测试共用同一套端点规范化、Key 校验和鉴权头构造。 */
+function resolveChatTarget(settings: AISettings): ChatTarget {
+  if (!settings.endpoint?.trim() || !settings.model?.trim()) {
+    return {
+      ok: false,
+      reason: 'config',
+      message: '未配置 AI 接口或模型名称，请前往右上角「设置」面板配置！',
+    };
   }
 
   const endpointUrl = normalizeEndpoint(settings.endpoint);
-
-  // 若为商业远程模型服务且未填写 API Key，直接友好拦截提醒，避免盲目发送401
   const isLocal = endpointUrl.includes('127.0.0.1') || endpointUrl.includes('localhost') || endpointUrl.includes(':11434');
   if (!isLocal && !settings.apiKey?.trim()) {
-    throw new Error('当前大模型接口需要 API Key，请先前往右上角「设置」面板填写 API Key！');
+    return {
+      ok: false,
+      reason: 'auth',
+      message: '当前大模型接口需要 API Key，请先前往右上角「设置」面板填写 API Key！',
+    };
   }
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (settings.apiKey) {
+  if (settings.apiKey?.trim()) {
     headers['Authorization'] = `Bearer ${settings.apiKey.trim()}`;
+  }
+  return { ok: true, endpointUrl, headers };
+}
+
+async function postChatCompletions(
+  target: Extract<ChatTarget, { ok: true }>,
+  body: Record<string, unknown>
+): Promise<Response> {
+  try {
+    return await fetch(target.endpointUrl, {
+      method: 'POST',
+      headers: target.headers,
+      body: JSON.stringify(body),
+    });
+  } catch (netErr: any) {
+    throw new Error(`网络连接失败（无法连通 ${target.endpointUrl}，请检查网络或代理）: ${netErr?.message || netErr}`);
+  }
+}
+
+export type ConnectionTestCategory = 'config' | 'auth' | 'network' | 'response';
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  latencyMs: number;
+  model?: string;
+  category?: ConnectionTestCategory;
+  message: string;
+}
+
+/**
+ * ADR-0007 / ticket 16：用极小真实请求验证目标档案的接口、模型与 Key。
+ * 接受一份档案（可能是未保存的编辑值），组件不直接 fetch 大模型端点。
+ */
+export async function testApiConnection(settings: AISettings): Promise<ConnectionTestResult> {
+  const startedAt = Date.now();
+  const elapsed = () => Date.now() - startedAt;
+
+  const target = resolveChatTarget(settings);
+  if (!target.ok) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      category: 'config',
+      message: target.message,
+    };
   }
 
   let response: Response;
   try {
-    response = await fetch(endpointUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: settings.model.trim(),
-        messages,
-        temperature,
-      }),
+    response = await postChatCompletions(target, {
+      model: settings.model.trim(),
+      messages: [{ role: 'user', content: 'ping' }],
+      max_tokens: 1,
+      temperature: 0,
     });
-  } catch (netErr: any) {
-    throw new Error(`网络连接失败（无法连通 ${endpointUrl}，请检查网络或代理）: ${netErr?.message || netErr}`);
+  } catch (error: any) {
+    return {
+      ok: false,
+      latencyMs: elapsed(),
+      category: 'network',
+      message: error?.message || String(error),
+    };
   }
+
+  const latencyMs = elapsed();
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    const category: ConnectionTestCategory = response.status === 401 || response.status === 403 ? 'auth' : 'response';
+    return {
+      ok: false,
+      latencyMs,
+      category,
+      message: `AI 请求失败 [${response.status}]: ${mapHttpError(response.status, errorText)}`,
+    };
+  }
+
+  let json: any;
+  try {
+    json = await response.json();
+  } catch {
+    return {
+      ok: false,
+      latencyMs,
+      category: 'response',
+      message: '接口返回了非 JSON 响应，无法确认模型是否可用',
+    };
+  }
+
+  return {
+    ok: true,
+    latencyMs,
+    model: typeof json?.model === 'string' ? json.model : settings.model.trim(),
+    message: '连接成功',
+  };
+}
+
+async function callChatCompletions(
+  messages: { role: string; content: string }[],
+  temperature = 0.3
+): Promise<string> {
+  const settings = await getAISettings();
+  const target = resolveChatTarget(settings);
+  if (!target.ok) {
+    throw new Error(target.message);
+  }
+
+  const response = await postChatCompletions(target, {
+    model: settings.model.trim(),
+    messages,
+    temperature,
+  });
 
   if (!response.ok) {
     const errorText = await response.text();
